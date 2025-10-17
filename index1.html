@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>SDGs 不塑永續-淨灘</title>
+  <style>
+    :root{
+      --header-height:64px;
+      --canvas-padding:12px;
+      --beach-sand:#F4D9A8;
+      --sea:#7ED6F0;
+      --sky:#BEE8FF;
+    }
+    html,body{height:100%;margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,"Noto Sans TC", "Microsoft JhengHei", sans-serif;background:linear-gradient(180deg,var(--sky) 0%, #D0F0FF 40%, var(--sea) 56%, var(--beach-sand) 60%);}
+    header{position:fixed;top:0;left:0;right:0;height:var(--header-height);display:flex;align-items:center;justify-content:space-between;padding:0 16px;box-sizing:border-box;background:transparent;z-index:50}
+    .title{font-size:20px;font-weight:800;color:#04314B;align-self:flex-start}
+    .hud{font-size:16px;color:#04314B;text-align:right}
+    .hud .score{font-weight:700}
+
+    /* Game area */
+    #game{position:relative;height:calc(100% - var(--header-height));margin-top:var(--header-height);overflow:hidden}
+
+    /* beach ground decoration */
+    .wave{position:absolute;left:0;right:0;height:14vh;top:56%;background:radial-gradient(1200px 160px at 50% 0%, rgba(255,255,255,0.25), transparent 30%);opacity:0.9}
+    .sand{position:absolute;left:0;right:0;bottom:0;height:44vh;background:linear-gradient(180deg,transparent 0%, rgba(255,255,255,0.04) 6%, var(--beach-sand) 30%);}
+
+    /* trash items */
+    .trash{position:absolute;cursor:pointer;user-select:none;touch-action:manipulation;transition:transform 180ms ease, opacity 260ms ease;filter:drop-shadow(0 2px 2px rgba(0,0,0,0.25));}
+    .trash.collected{opacity:0;transform:scale(0.2) rotate(0deg);pointer-events:none}
+
+    /* small info bubble on click */
+    .popup{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(255,255,255,0.96);padding:18px;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,0.18);z-index:120;display:none}
+
+    /* finish overlay */
+    .overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.45);z-index:200;visibility:hidden;opacity:0;transition:opacity 220ms ease, visibility 220ms}
+    .overlay.show{visibility:visible;opacity:1}
+    .panel{background:white;padding:28px;border-radius:12px;min-width:260px;text-align:center}
+    .panel h2{margin:0 0 8px;font-size:22px}
+    .btn{display:inline-block;margin:8px;padding:8px 14px;border-radius:8px;background:#047a9a;color:white;text-decoration:none;cursor:pointer}
+    .btn.ghost{background:transparent;color:#047a9a;border:2px solid #047a9a}
+
+    /* accessibility: hide focus outline except keyboard */
+    :focus{outline:3px solid rgba(4,122,154,0.18);outline-offset:2px}
+
+    /* responsive */
+    @media (max-width:600px){.title{font-size:18px}.hud{font-size:14px}}
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title">SDGs 不塑永續-淨灘</div>
+    <div class="hud">分數: <span id="score" class="score">0</span> &nbsp; | &nbsp; 撿取: <span id="picked">0</span>/<span id="total">50</span></div>
+  </header>
+
+  <main id="game" aria-live="polite">
+    <div class="wave" aria-hidden="true"></div>
+    <div class="sand" aria-hidden="true"></div>
+  </main>
+
+  <div class="overlay" id="overlay" role="dialog" aria-modal="true">
+    <div class="panel">
+      <h2 id="overlay-title">任務成功！</h2>
+      <p id="overlay-sub">你已清理完海灘 — 太棒了！</p>
+      <div style="margin-top:12px">
+        <button class="btn" id="nextBtn">前往下一關</button>
+        <button class="btn ghost" id="retryBtn">重新開始</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /* GAME SETTINGS */
+    const TOTAL_TRASH = 50;
+    const GAME_AREA = document.getElementById('game');
+    const scoreEl = document.getElementById('score');
+    const pickedEl = document.getElementById('picked');
+    const totalEl = document.getElementById('total');
+    const overlay = document.getElementById('overlay');
+    const overlayTitle = document.getElementById('overlay-title');
+    const overlaySub = document.getElementById('overlay-sub');
+
+    totalEl.textContent = TOTAL_TRASH;
+
+    let score = 0;
+    let picked = 0;
+
+    /* define trash types with an approximate visual and a "volume" that maps to points */
+    const TRASH_TYPES = [
+      {key:'bottle', label:'保特瓶', svg: bottleSVG(), volume:1},
+      {key:'paper', label:'紙類', svg: paperSVG(), volume:0.5},
+      {key:'box', label:'餐盒', svg: boxSVG(), volume:1.5},
+      {key:'bag', label:'塑膠袋', svg: bagSVG(), volume:0.8},
+      {key:'foam', label:'保麗龍', svg: foamSVG(), volume:1.2},
+      {key:'cup', label:'飲料杯', svg: cupSVG(), volume:0.6},
+      {key:'other', label:'漂流垃圾', svg: otherSVG(), volume:1}
+    ];
+
+    function pointsFromVolume(v){
+      // map volume to rounded points; bigger volume => more points
+      return Math.round(v * 10);
+    }
+
+    function randomBetween(a,b){return a + Math.random()*(b-a)}
+
+    // create trash elements
+    function spawnAll(){
+      // remove old items
+      GAME_AREA.querySelectorAll('.trash').forEach(n=>n.remove());
+
+      for(let i=0;i<TOTAL_TRASH;i++){
+        const t = TRASH_TYPES[Math.floor(Math.random()*TRASH_TYPES.length)];
+        const el = document.createElement('div');
+        el.className = 'trash';
+        el.dataset.type = t.key;
+        el.dataset.label = t.label;
+        el.dataset.volume = t.volume;
+        el.dataset.points = pointsFromVolume(t.volume);
+
+        // random size based on volume
+        const base = 28; // px
+        const size = Math.round(base * (0.7 + t.volume/2 + (Math.random()*0.6-0.3)));
+        el.style.width = size + 'px';
+        el.style.height = size + 'px';
+
+        // position only in lower half of visible game area
+        // we use percentages so layout adapts
+        const left = Math.floor(Math.random()*88); // 0-88% (avoid overflow)
+        const top = Math.floor(randomBetween(55,88)); // lower half (55% - 88%)
+        el.style.left = left + '%';
+        el.style.top = top + '%';
+
+        // random rotation
+        const rot = Math.floor(Math.random()*360);
+        el.style.transform = `rotate(${rot}deg)`;
+
+        // put SVG inside
+        el.innerHTML = t.svg;
+
+        // a11y
+        el.setAttribute('role','button');
+        el.setAttribute('tabindex','0');
+        el.setAttribute('aria-label', `${t.label}，點擊撿起，可得 ${el.dataset.points} 分`);
+
+        // click handler
+        el.addEventListener('click', onPick);
+        el.addEventListener('keydown', (e)=>{ if(e.key==='Enter' || e.key===' ') onPick.call(el,e); });
+
+        GAME_AREA.appendChild(el);
+      }
+
+      // ensure HUD reset
+      score = 0; picked = 0; updateHUD();
+    }
+
+    function onPick(e){
+      const el = this instanceof Element ? this : e.currentTarget;
+      if(el.classList.contains('collected')) return;
+      const pts = Number(el.dataset.points || 0);
+      // animate and mark collected
+      el.classList.add('collected');
+      // small pop animation: grow then fade
+      el.style.transition = 'transform 320ms cubic-bezier(.2,.9,.2,1), opacity 320ms ease';
+      el.style.transform += ' scale(1.15)';
+      setTimeout(()=>{
+        el.style.opacity = '0';
+      },180);
+
+      score += pts; picked += 1;
+      updateHUD();
+
+      // brief floating +points label
+      showFloating(`+${pts}`, el);
+
+      if(picked >= TOTAL_TRASH){
+        // all picked -> show overlay
+        setTimeout(()=>{
+          overlayTitle.textContent = '任務成功！';
+          overlaySub.textContent = `全部 ${TOTAL_TRASH} 件垃圾已清除，總分 ${score} 分`;
+          overlay.classList.add('show');
+        },420);
+      }
+    }
+
+    function updateHUD(){
+      scoreEl.textContent = score;
+      pickedEl.textContent = picked;
+    }
+
+    function showFloating(text, anchorEl){
+      const f = document.createElement('div');
+      f.textContent = text;
+      f.style.position='absolute';
+      f.style.left = anchorEl.style.left;
+      // place slightly above the item
+      const topPct = parseFloat(anchorEl.style.top) - 6;
+      f.style.top = topPct + '%';
+      f.style.transform = 'translate(-50%, -50%)';
+      f.style.pointerEvents='none';
+      f.style.fontWeight='700';
+      f.style.color='#03414E';
+      f.style.zIndex = 180;
+      GAME_AREA.appendChild(f);
+      // float up then remove
+      const id = setInterval(()=>{
+        const cur = parseFloat(f.style.top);
+        f.style.top = (cur - 0.4) + '%';
+      },20);
+      setTimeout(()=>{ clearInterval(id); f.remove(); },900);
+    }
+
+    // buttons
+    document.getElementById('retryBtn').addEventListener('click', ()=>{ overlay.classList.remove('show'); spawnAll(); });
+    document.getElementById('nextBtn').addEventListener('click', ()=>{
+      // next level: keep same game but increase scoring multiplier as an example
+      overlayTitle.textContent = '下一關：挑戰加強！';
+      overlaySub.textContent = '每件垃圾分數提升 1.5 倍，繼續保持！';
+      overlay.classList.remove('show');
+
+      // increase points by scaling volumes slightly
+      TRASH_TYPES.forEach(t=> t.volume = Math.min(2.6, t.volume * 1.15));
+      spawnAll();
+    });
+
+    /* --- SVG icon factories --- */
+    function bottleSVG(){
+      return `
+        <svg viewBox="0 0 64 64" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <g>
+            <rect x="26" y="6" width="12" height="8" rx="2" fill="#7FC7E4" />
+            <path d="M20 14c0 0-4 6-4 10 0 6 6 18 12 18h24c6 0 12-12 12-18 0-4-4-10-4-10H20z" fill="#2D9CDB" transform="translate(-8,0) scale(0.8)"/>
+          </g>
+        </svg>`;
+    }
+    function paperSVG(){
+      return `
+        <svg viewBox="0 0 64 64" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect x="8" y="10" width="44" height="36" rx="3" fill="#FFF3C4" stroke="#E0C77A" />
+          <line x1="14" y1="18" x2="46" y2="18" stroke="#E0C77A" stroke-width="2" />
+          <line x1="14" y1="24" x2="46" y2="24" stroke="#E0C77A" stroke-width="1.2" />
+        </svg>`;
+    }
+    function boxSVG(){
+      return `
+        <svg viewBox="0 0 64 64" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect x="8" y="20" width="48" height="28" rx="3" fill="#FFE6D6" stroke="#E8B89A" />
+          <path d="M8 20 L32 6 L56 20" fill="#FFD5B6" stroke="#E8B89A"/>
+        </svg>`;
+    }
+    function bagSVG(){
+      return `
+        <svg viewBox="0 0 64 64" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <path d="M16 20c0-6 8-10 16-10s16 4 16 10v20c0 6-6 10-16 10S16 46 16 40V20z" fill="#F6D6FF" stroke="#D19FE0"/>
+          <path d="M24 16c0-2 4-4 8-4s8 2 8 4" stroke="#D19FE0" stroke-width="2" fill="none"/>
+        </svg>`;
+    }
+    function foamSVG(){
+      return `
+        <svg viewBox="0 0 64 64" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect x="10" y="18" width="44" height="22" rx="3" fill="#FFF" stroke="#E0E0E0"/>
+          <line x1="12" y1="24" x2="52" y2="24" stroke="#E0E0E0" />
+        </svg>`;
+    }
+    function cupSVG(){
+      return `
+        <svg viewBox="0 0 64 64" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <path d="M12 18 L52 18 L46 40 L18 40 Z" fill="#FFD7A8" stroke="#E0A46A"/>
+          <rect x="26" y="8" width="12" height="6" rx="2" fill="#FFEBC9"/>
+        </svg>`;
+    }
+    function otherSVG(){
+      return `
+        <svg viewBox="0 0 64 64" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <circle cx="18" cy="30" r="6" fill="#C6F7D6" />
+          <rect x="34" y="22" width="16" height="12" rx="3" fill="#FFD6E6" />
+        </svg>`;
+    }
+
+    // initialize
+    spawnAll();
+
+    // small tip: clicking empty space doesn't do anything, but we add keyboard shortcut to reset
+    window.addEventListener('keydown', (e)=>{
+      if(e.key==='r') spawnAll();
+    });
+  </script>
+</body>
+</html>
